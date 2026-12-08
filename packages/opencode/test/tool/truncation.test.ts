@@ -86,6 +86,60 @@ describe("Truncate", () => {
       }),
     )
 
+    it.live("keeps the start of a single line longer than the byte cap", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const content = "a".repeat(Truncate.MAX_BYTES) + "b".repeat(71_000 - Truncate.MAX_BYTES)
+        const result = yield* svc.output(content)
+
+        expect(result.truncated).toBe(true)
+        expect(result.content.startsWith("a".repeat(Truncate.MAX_BYTES) + "\n\n")).toBe(true)
+        expect(result.content).not.toContain("ab")
+        expect(result.content).toContain(`...${71_000 - Truncate.MAX_BYTES} bytes truncated...`)
+        expect(result.content).toContain("Full output saved to:")
+        if (result.truncated) {
+          const saved = yield* (yield* FSUtil.Service).readFileString(result.outputPath)
+          expect(saved).toBe(content)
+        }
+      }),
+    )
+
+    it.live("keeps the start of a long first line followed by more lines", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const result = yield* svc.output("\n" + "x".repeat(300) + "\nnext", { maxBytes: 100 })
+
+        expect(result.truncated).toBe(true)
+        expect(result.content.startsWith("\n" + "x".repeat(99) + "\n\n...")).toBe(true)
+        expect(result.content).not.toContain("next")
+      }),
+    )
+
+    it.live("cuts a long line on a UTF-8 character boundary", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const content = "é".repeat(200)
+        const head = yield* svc.output(content, { maxBytes: 101 })
+        const tail = yield* svc.output(content, { maxBytes: 101, direction: "tail" })
+
+        expect(head.content.startsWith("é".repeat(50) + "\n\n...300 bytes truncated...")).toBe(true)
+        expect(tail.content.endsWith("\n\n" + "é".repeat(50))).toBe(true)
+        expect(tail.content).toContain("...300 bytes truncated...")
+        expect(head.content).not.toContain("�")
+        expect(tail.content).not.toContain("�")
+      }),
+    )
+
+    it.live("keeps the end of a single long line when direction is tail", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const result = yield* svc.output("a".repeat(300) + "z\n", { maxBytes: 100, direction: "tail" })
+
+        expect(result.truncated).toBe(true)
+        expect(result.content.endsWith("a".repeat(98) + "z\n")).toBe(true)
+      }),
+    )
+
     it.live("truncates from tail when direction is tail", () =>
       Effect.gen(function* () {
         const svc = yield* Truncate.Service

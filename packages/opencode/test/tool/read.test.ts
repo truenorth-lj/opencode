@@ -482,6 +482,85 @@ describe("tool.read truncation", () => {
     }),
   )
 
+  it.live("pages through a line longer than 2000 chars with charOffset", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const line = Array.from({ length: 71 }, (_, i) => String.fromCharCode(65 + (i % 26)).repeat(1000)).join("")
+      const filepath = path.join(dir, "one-line.json")
+      yield* put(filepath, line + "\n")
+
+      const first = yield* exec(dir, { filePath: filepath })
+      expect(first.output).toContain("1: " + line.slice(0, 2000) + "... (line truncated to 2000 chars)")
+      expect(first.output).toContain(
+        "(Line 1 has 71000 chars; showing chars 0-2000. Use offset=1 and charOffset=2000 to read more of this line.)",
+      )
+      expect(first.output).toContain("(End of file - total 1 lines)")
+
+      const second = yield* exec(dir, { filePath: filepath, offset: 1, charOffset: 2000 })
+      expect(second.output).toContain("1: " + line.slice(2000, 4000) + "... (line truncated to 2000 chars)")
+      expect(second.output).toContain("Use offset=1 and charOffset=4000")
+
+      const last = yield* exec(dir, { filePath: filepath, offset: 1, charOffset: 70_000 })
+      expect(last.output).toContain("1: " + line.slice(70_000) + "\n")
+      expect(last.output).not.toContain("line truncated")
+      expect(last.output).not.toContain("charOffset=")
+
+      let text = ""
+      let next: number | undefined = 0
+      while (next !== undefined) {
+        const page: { output: string; metadata: { display?: { type: string; text?: string } } } = yield* exec(dir, {
+          filePath: filepath,
+          offset: 1,
+          charOffset: next,
+        })
+        text += (page.metadata.display?.text ?? "").replace(/\.\.\. \(line truncated to 2000 chars\)$/, "")
+        const hint: RegExpMatchArray | null = page.output.match(/charOffset=(\d+) to read more/)
+        next = hint ? Number(hint[1]) : undefined
+      }
+      expect(text).toBe(line)
+    }),
+  )
+
+  it.live("charOffset applies only to the line at offset", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const filepath = path.join(dir, "mixed.txt")
+      yield* put(filepath, ["first", "0123456789", "third"].join("\n"))
+
+      const result = yield* exec(dir, { filePath: filepath, offset: 2, charOffset: 4 })
+      expect(result.output).toContain("2: 456789\n3: third")
+      expect(result.output).not.toContain("charOffset=")
+    }),
+  )
+
+  it.live("does not split a surrogate pair at the 2000 char cut", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const filepath = path.join(dir, "emoji.txt")
+      const line = "x".repeat(1999) + "😀".repeat(10)
+      yield* put(filepath, line)
+
+      const first = yield* exec(dir, { filePath: filepath })
+      expect(first.output).toContain("1: " + "x".repeat(1999) + "... (line truncated to 2000 chars)")
+      expect(first.output).toContain("Use offset=1 and charOffset=1999")
+      expect(first.output).not.toContain("�")
+
+      const second = yield* exec(dir, { filePath: filepath, offset: 1, charOffset: 1999 })
+      expect(second.output).toContain("1: " + "😀".repeat(10) + "\n")
+    }),
+  )
+
+  it.live("throws when charOffset is beyond the end of the line", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const filepath = path.join(dir, "short-line.txt")
+      yield* put(filepath, "abc\ndef")
+
+      const err = yield* fail(dir, { filePath: filepath, offset: 1, charOffset: 3 })
+      expect(err.message).toContain("charOffset 3 is out of range for line 1 (3 chars)")
+    }),
+  )
+
   it.live("image files set truncated to false", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()

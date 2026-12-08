@@ -1162,6 +1162,28 @@ describe("tool.shell truncation", () => {
     ),
   )
 
+  it.live("shows the end of a single newline-terminated line longer than the byte limit", () =>
+    runIn(
+      projectRoot,
+      Effect.gen(function* () {
+        const code = "console.log(String.fromCharCode(97).repeat(70000)+String.fromCharCode(122).repeat(1000))"
+        const result = yield* run({
+          command: PS.has(sh()) ? `& ${bin} -e ${evalarg(code)}` : `${bin} -e ${evalarg(code)}`,
+        })
+        mustTruncate(result)
+        expect(result.output).not.toContain("(no output)")
+        expect(result.output).toMatch(/\.\.\.output truncated\.\.\./)
+        expect(result.output).toMatch(/Full output saved to:\s+\S+/)
+        expect(result.output).toContain("a".repeat(Truncate.MAX_BYTES - 1100) + "z".repeat(1000))
+
+        const saved = yield* (yield* FSUtil.Service).readFileString(
+          (result.metadata as { outputPath?: string }).outputPath!,
+        )
+        expect(saved.trimEnd().length).toBe(71_000)
+      }),
+    ),
+  )
+
   it.live("does not truncate small output", () =>
     runIn(
       projectRoot,
