@@ -24,6 +24,23 @@ export interface Options {
   direction?: "head" | "tail"
 }
 
+/**
+ * Keeps at most `maxBytes` UTF-8 bytes from the start (head) or end (tail) of `text`
+ * without splitting a multi-byte character.
+ */
+export function cutBytes(text: string, maxBytes: number, direction: "head" | "tail") {
+  const buf = Buffer.from(text, "utf-8")
+  if (buf.length <= maxBytes) return text
+  if (direction === "head") {
+    let end = Math.max(0, maxBytes)
+    while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
+    return buf.subarray(0, end).toString("utf-8")
+  }
+  let start = buf.length - Math.max(0, maxBytes)
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
+  return buf.subarray(start).toString("utf-8")
+}
+
 function hasTaskTool(agent?: Agent.Info) {
   if (!agent?.permission) return false
   return evaluate("task", "*", agent.permission).action !== "deny"
@@ -104,6 +121,12 @@ const layer = Layer.effect(
           const size = Buffer.byteLength(lines[i], "utf-8") + (i > 0 ? 1 : 0)
           if (bytes + size > maxBytes) {
             hitBytes = true
+            // A single line over the byte cap would otherwise leave no output: keep its start.
+            if (!out.some((line) => line)) {
+              const part = cutBytes(lines[i], maxBytes - bytes - (i > 0 ? 1 : 0), "head")
+              out.push(part)
+              bytes += Buffer.byteLength(part, "utf-8") + (i > 0 ? 1 : 0)
+            }
             break
           }
           out.push(lines[i])
@@ -114,6 +137,13 @@ const layer = Layer.effect(
           const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
           if (bytes + size > maxBytes) {
             hitBytes = true
+            // A single line over the byte cap would otherwise leave no output: keep its end.
+            if (!out.some((line) => line)) {
+              const sep = out.length > 0 ? 1 : 0
+              const part = cutBytes(lines[i], maxBytes - bytes - sep, "tail")
+              out.unshift(part)
+              bytes += Buffer.byteLength(part, "utf-8") + sep
+            }
             break
           }
           out.unshift(lines[i])

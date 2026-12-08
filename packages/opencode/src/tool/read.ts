@@ -33,7 +33,21 @@ export const Parameters = Schema.Struct({
   limit: Schema.optional(NonNegativeInt).annotate({
     description: "The maximum number of lines to read (defaults to 2000)",
   }),
+  charOffset: Schema.optional(NonNegativeInt).annotate({
+    description:
+      "The character position (0-indexed) to start from within the line at offset, for lines longer than 2000 characters",
+  }),
 })
+
+// Cuts one display chunk of a line starting at `from`. `next` is where the following chunk
+// starts, or undefined when the rest of the line fits. Never splits a UTF-16 surrogate pair.
+function chunk(text: string, from: number) {
+  let end = from + MAX_LINE_LENGTH
+  if (end >= text.length) return { line: from > 0 ? text.slice(from) : text, next: undefined }
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end--
+  return { line: text.slice(from, end) + MAX_LINE_SUFFIX, next: end }
+}
 
 type Display =
   | {
@@ -134,10 +148,16 @@ export const ReadTool = Tool.define<
       )
     })
 
-    const lines = Effect.fn("ReadTool.lines")(function* (filepath: string, opts: { limit: number; offset: number }) {
+    const lines = Effect.fn("ReadTool.lines")(function* (
+      filepath: string,
+      opts: { limit: number; offset: number; charOffset: number },
+    ) {
       const start = opts.offset - 1
       const raw: string[] = []
       const flags = { bytes: 0, count: 0, cut: false, more: false, done: false }
+      // First shown line that continues past its display chunk, and the length of the line at offset.
+      let long: { line: number; from: number; next: number; length: number } | undefined
+      let firstLength: number | undefined
 
       // Note: prefer manual TextDecoder over Stream.decodeText — when the source stream
       // ends without flushing, decodeText drops the final unterminated line. We also
@@ -159,11 +179,18 @@ export const ReadTool = Tool.define<
               return
             }
 
-            const line = text.length > MAX_LINE_LENGTH ? text.substring(0, MAX_LINE_LENGTH) + MAX_LINE_SUFFIX : text
+            const from = raw.length === 0 ? opts.charOffset : 0
+            if (raw.length === 0) firstLength = text.length
+            if (from > 0 && from >= text.length) {
+              flags.done = true
+              return yield* new ReadStop()
+            }
+            const { line, next } = chunk(text, from)
             const size = Buffer.byteLength(line, "utf-8") + (raw.length > 0 ? 1 : 0)
             if (flags.bytes + size <= MAX_BYTES) {
               raw.push(line)
               flags.bytes += size
+              if (next !== undefined && !long) long = { line: flags.count, from, next, length: text.length }
               return
             }
 
@@ -176,7 +203,7 @@ export const ReadTool = Tool.define<
         Effect.catchTag("ReadStop", () => Effect.void),
       )
 
-      return { raw, count: flags.count, cut: flags.cut, more: flags.more, offset: opts.offset }
+      return { raw, count: flags.count, cut: flags.cut, more: flags.more, offset: opts.offset, long, firstLength }
     })
 
     const isBinaryFile = (filepath: string, bytes: Uint8Array) => {
@@ -328,10 +355,20 @@ export const ReadTool = Tool.define<
         return yield* Effect.fail(new Error(`Cannot read binary file: ${filepath}`))
       }
 
-      const file = yield* lines(filepath, { limit: params.limit ?? DEFAULT_READ_LIMIT, offset: params.offset || 1 })
+      const charOffset = params.charOffset ?? 0
+      const file = yield* lines(filepath, {
+        limit: params.limit ?? DEFAULT_READ_LIMIT,
+        offset: params.offset || 1,
+        charOffset,
+      })
       if (file.count < file.offset && !(file.count === 0 && file.offset === 1)) {
         return yield* Effect.fail(
           new Error(`Offset ${file.offset} is out of range for this file (${file.count} lines)`),
+        )
+      }
+      if (charOffset > 0 && file.firstLength !== undefined && charOffset >= file.firstLength) {
+        return yield* Effect.fail(
+          new Error(`charOffset ${charOffset} is out of range for line ${file.offset} (${file.firstLength} chars)`),
         )
       }
 
@@ -341,6 +378,9 @@ export const ReadTool = Tool.define<
       const last = file.offset + file.raw.length - 1
       const next = last + 1
       const truncated = file.more || file.cut
+      if (file.long) {
+        output += `\n\n(Line ${file.long.line} has ${file.long.length} chars; showing chars ${file.long.from}-${file.long.next}. Use offset=${file.long.line} and charOffset=${file.long.next} to read more of this line.)`
+      }
       if (file.cut) {
         output += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${file.offset}-${last}. Use offset=${next} to continue.)`
       } else if (file.more) {

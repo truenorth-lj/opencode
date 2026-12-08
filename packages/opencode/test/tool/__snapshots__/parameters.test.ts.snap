@@ -257,6 +257,12 @@ exports[`tool parameters JSON Schema (wire shape) read 1`] = `
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "charOffset": {
+      "description": "The character position (0-indexed) to start from within the line at offset, for lines longer than 2000 characters",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer",
+    },
     "filePath": {
       "description": "The absolute path to the file or directory to read",
       "type": "string",
